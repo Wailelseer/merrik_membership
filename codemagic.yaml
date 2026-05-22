@@ -1,0 +1,96 @@
+workflows:
+  ios-production:
+    name: iOS Production - Expo
+    max_build_duration: 120
+    instance_type: mac_mini_m2
+
+    environment:
+      node: 20
+      xcode: latest
+      cocoapods: default
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: ae.almerrikh.membership
+      vars:
+        BUNDLE_ID: ae.almerrikh.membership
+        EXPO_PUBLIC_API_URL: https://merrikh.eletic-tec.com/api/v1
+
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: ios-mobile-build
+          include: true
+          source: true
+
+    cache:
+      cache_paths:
+        - ~/.npm
+        - ~/Library/Caches/CocoaPods
+
+    scripts:
+      - name: Install npm dependencies
+        script: |
+          npm ci
+
+      - name: Run TypeScript check
+        script: |
+          npx tsc --noEmit
+
+      - name: Generate native iOS project with Expo
+        script: |
+          npx expo prebuild --platform ios --clean
+
+      - name: Resolve Xcode workspace and scheme
+        script: |
+          XCODE_WORKSPACE=$(find "$CM_BUILD_DIR/ios" -maxdepth 2 -name "*.xcworkspace" | head -n 1)
+          if [ -z "$XCODE_WORKSPACE" ]; then
+            echo "No Xcode workspace found after Expo prebuild."
+            exit 1
+          fi
+          XCODE_SCHEME=$(basename "$XCODE_WORKSPACE" .xcworkspace)
+          echo "XCODE_WORKSPACE=$XCODE_WORKSPACE" >> "$CM_ENV"
+          echo "XCODE_SCHEME=$XCODE_SCHEME" >> "$CM_ENV"
+          echo "Resolved workspace: $XCODE_WORKSPACE"
+          echo "Resolved scheme: $XCODE_SCHEME"
+
+      - name: Set iOS app metadata
+        script: |
+          INFO_PLIST=$(find "$CM_BUILD_DIR/ios" -path "*/Info.plist" | grep -v Pods | head -n 1)
+          if [ -z "$INFO_PLIST" ]; then
+            echo "No app Info.plist found."
+            exit 1
+          fi
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" "$INFO_PLIST" || true
+          /usr/libexec/PlistBuddy -c "Add :ITSAppUsesNonExemptEncryption bool false" "$INFO_PLIST" || \
+            /usr/libexec/PlistBuddy -c "Set :ITSAppUsesNonExemptEncryption false" "$INFO_PLIST"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$INFO_PLIST" || true
+
+      - name: Install CocoaPods dependencies
+        script: |
+          cd ios
+          pod install
+
+      - name: Apply Codemagic iOS signing profiles
+        script: |
+          xcode-project use-profiles
+
+      - name: Build signed iOS IPA
+        script: |
+          xcode-project build-ipa \
+            --workspace "$XCODE_WORKSPACE" \
+            --scheme "$XCODE_SCHEME"
+
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+      - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.app
+      - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.dSYM
+
+    publishing:
+      email:
+        recipients:
+          - almerrikhsadubaine@gmail.com
+        notify:
+          success: true
+          failure: true
